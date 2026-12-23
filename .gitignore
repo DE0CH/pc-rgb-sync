@@ -1,0 +1,9 @@
+# Compiled binaries & vendor DLLs / signed kernel blobs
+*.exe
+*.dll
+*.bin
+*.pdb
+
+# Runtime logs & local backups
+*.log
+*.bak
