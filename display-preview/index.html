@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ROG Strix LC IV — Sharp Industrial Display Preview</title>
+<style>
+  :root {
+    --bg: #08090c;
+    --panel: #0e1015;
+    --line: rgba(255,255,255,0.12);
+    --text: #eceff4;
+    --muted: #788091;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0 !important; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Bahnschrift', 'DIN Alternate', 'Segoe UI', sans-serif;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 28px;
+    gap: 40px;
+    flex-wrap: wrap;
+  }
+
+  .stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .bezel {
+    background: #12141a;
+    padding: 22px;
+    border: 1px solid rgba(255,255,255,0.14);
+    box-shadow: 0 28px 80px rgba(0,0,0,0.85);
+  }
+  .screen-wrap {
+    width: 480px;
+    height: 480px;
+    background: #000;
+    border: 1px solid rgba(255,255,255,0.10);
+    overflow: hidden;
+    transition: width 0.2s ease, height 0.2s ease;
+  }
+  .screen-wrap.scale-real { width: 256px; height: 256px; }
+  .screen-wrap.scale-720  { width: 640px; height: 640px; }
+  canvas#lcd { width: 100%; height: 100%; display: block; image-rendering: crisp-edges; }
+  .bezel-meta {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 10px;
+    font-family: 'Consolas', monospace;
+    font-size: 10px;
+    letter-spacing: 0.16em;
+    color: rgba(255,255,255,0.32);
+    text-transform: uppercase;
+  }
+
+  .controls {
+    width: 340px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    padding: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .controls h1 {
+    font-size: 16px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    font-weight: 600;
+  }
+  .subtitle {
+    font-family: 'Consolas', monospace;
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 5px;
+    line-height: 1.5;
+  }
+  .section-label {
+    font-family: 'Consolas', monospace;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.16em;
+    color: var(--muted);
+    margin-bottom: 8px;
+  }
+  .btn-group { display: grid; grid-template-columns: 1fr; gap: 6px; }
+  .btn-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  button {
+    background: #141720;
+    border: 1px solid rgba(255,255,255,0.11);
+    color: var(--text);
+    padding: 10px 12px;
+    font-family: 'Bahnschrift', 'Segoe UI', sans-serif;
+    font-size: 13px;
+    letter-spacing: 0.03em;
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .btn-row button { text-align: center; padding: 8px 4px; font-size: 11.5px; font-family: 'Consolas', monospace; }
+  button:hover { background: #1a1e2a; border-color: rgba(255,255,255,0.28); }
+  button.active {
+    background: #182230;
+    border-color: #00e5ff;
+    border-left-width: 3px;
+  }
+  .btn-row button.active { border-left-width: 1px; background: #00e5ff; color: #05070a; font-weight: 700; }
+  button .desc {
+    display: block;
+    font-family: 'Consolas', monospace;
+    font-size: 10.5px;
+    color: var(--muted);
+    margin-top: 3px;
+  }
+
+  .slider-row { display: flex; flex-direction: column; gap: 6px; }
+  .slider-head {
+    display: flex;
+    justify-content: space-between;
+    font-family: 'Consolas', monospace;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .slider-head strong { color: var(--text); }
+  input[type="range"] { width: 100%; accent-color: #00e5ff; cursor: pointer; }
+  .rgb-bar {
+    height: 4px;
+    background: linear-gradient(90deg, #00E5FF 0%, #1E7DFF 35%, #9628FF 68%, #FF19EB 100%);
+    position: relative;
+    margin-top: 2px;
+  }
+  .rgb-dot {
+    position: absolute;
+    top: -3px;
+    width: 4px;
+    height: 10px;
+    background: #fff;
+    transform: translateX(-50%);
+  }
+</style>
+</head>
+<body>
+
+  <div class="stage">
+    <div class="bezel">
+      <div class="screen-wrap" id="screenWrap">
+        <canvas id="lcd" width="720" height="720"></canvas>
+      </div>
+      <div class="bezel-meta">
+        <span>ROG STRIX LC IV</span>
+        <span>720×720 // 0PX RADIUS</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <div>
+      <h1>Industrial Display Concepts</h1>
+      <div class="subtitle">Sharp geometry. Zero neon blur. Zero rounded cards. Locked to your 30s RGB phase.</div>
+    </div>
+
+    <div>
+      <div class="section-label">Procedural Background</div>
+      <div class="btn-group" id="bgButtons">
+        <button class="active" data-bg="matrix">
+          01 // MATRIX HALFTONE
+          <span class="desc">Crisp pixel-grid wave matching your ROG radiator dot-matrix</span>
+        </button>
+        <button data-bg="vector">
+          02 // VECTOR NEEDLE FIELD
+          <span class="desc">24×24 architectural hairlines tilting in a 2D flow field</span>
+        </button>
+        <button data-bg="topo">
+          03 // LIDAR WIREFRAME
+          <span class="desc">Sharp 3D-projected elevation contour lines on pure black</span>
+        </button>
+        <button data-bg="monolith">
+          04 // PURE INSTRUMENT
+          <span class="desc">No background noise — stark Swiss grid + live waveforms</span>
+        </button>
+      </div>
+    </div>
+
+    <div>
+      <div class="section-label">Telemetry Layout</div>
+      <div class="btn-row" id="layoutButtons">
+        <button class="active" data-layout="swiss">SWISS GRID</button>
+        <button data-layout="split">BIG SPLIT</button>
+        <button data-layout="hud">AVIONICS</button>
+      </div>
+    </div>
+
+    <div>
+      <div class="section-label">Preview Size</div>
+      <div class="btn-row" id="scaleButtons">
+        <button data-scale="scale-real">DESK</button>
+        <button class="active" data-scale="">MED</button>
+        <button data-scale="scale-720">LARGE</button>
+      </div>
+    </div>
+
+    <div class="slider-row">
+      <div class="slider-head">
+        <span>SIMULATED LOAD</span>
+        <strong id="loadLabel">24%</strong>
+      </div>
+      <input type="range" id="loadSlider" min="0" max="100" value="24" />
+    </div>
+
+    <div class="slider-row">
+      <div class="slider-head">
+        <span>RGB SYNC PHASE</span>
+        <strong id="fpsLabel">30 FPS</strong>
+      </div>
+      <div class="rgb-bar"><div class="rgb-dot" id="rgbDot"></div></div>
+      <div class="btn-row" id="fpsButtons" style="margin-top:6px;">
+        <button class="active" data-fps="30">30 FPS</button>
+        <button data-fps="10">10 FPS</button>
+        <button data-fps="2">2 FPS</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+const canvas = document.getElementById('lcd');
+const ctx = canvas.getContext('2d');
+const W = 720, H = 720;
+
+// Exact SampleWave() from RgbSync.cs
+function sampleWave(phase) {
+  phase = phase - Math.floor(phase);
+  const u = 0.5 - 0.5 * Math.cos(2 * Math.PI * phase);
+  const stops = [
+    [0.00,   0, 229, 255],
+    [0.35,  30, 125, 255],
+    [0.68, 150,  40, 255],
+    [1.00, 255,  25, 235]
+  ];
+  let r = 0, g = 229, b = 255;
+  for (let i = 0; i < 3; i++) {
+    const [t0, r0, g0, b0] = stops[i];
+    const [t1, r1, g1, b1] = stops[i + 1];
+    if (u >= t0 && u <= t1) {
+      const f = (u - t0) / (t1 - t0);
+      r = Math.round(r0 + (r1 - r0) * f);
+      g = Math.round(g0 + (g1 - g0) * f);
+      b = Math.round(b0 + (b1 - b0) * f);
+      break;
+    }
+  }
+  return { r, g, b, u };
+}
+function rgba(c, a) { return `rgba(${c.r},${c.g},${c.b},${a})`; }
+function rgb(c) { return `rgb(${c.r},${c.g},${c.b})`; }
+
+// Deterministic smooth 2D value noise (zero deps, ultra fast to port to C#)
+function hash2(ix, iy) {
+  let n = Math.sin(ix * 127.1 + iy * 311.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+function noise2(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const a = hash2(ix, iy);
+  const b = hash2(ix + 1, iy);
+  const c = hash2(ix, iy + 1);
+  const d = hash2(ix + 1, iy + 1);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+function fbm(x, y) {
+  return noise2(x, y) * 0.65 + noise2(x * 2.03 + 11.4, y * 2.03 - 7.1) * 0.35;
+}
+
+let state = { bg: 'matrix', layout: 'swiss', targetFps: 30, simLoad: 24 };
+
+// Rolling telemetry history for crisp live waveforms
+const HIST_LEN = 64;
+const cpuHist = new Array(HIST_LEN).fill(46);
+const gpuHist = new Array(HIST_LEN).fill(42);
+let lastHistPush = 0;
+
+document.querySelectorAll('#bgButtons button').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('#bgButtons button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.bg = btn.dataset.bg;
+  };
+});
+document.querySelectorAll('#layoutButtons button').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('#layoutButtons button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.layout = btn.dataset.layout;
+  };
+});
+document.querySelectorAll('#scaleButtons button').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('#scaleButtons button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('screenWrap').className = 'screen-wrap ' + btn.dataset.scale;
+  };
+});
+document.querySelectorAll('#fpsButtons button').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('#fpsButtons button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.targetFps = Number(btn.dataset.fps);
+    document.getElementById('fpsLabel').textContent = `${state.targetFps} FPS`;
+  };
+});
+document.getElementById('loadSlider').oninput = (e) => {
+  state.simLoad = Number(e.target.value);
+  document.getElementById('loadLabel').textContent = `${state.simLoad}%`;
+};
+
+function getTelemetry(t) {
+  const s = state.simLoad / 100;
+  const j1 = Math.sin(t * 0.9) * 1.4 + Math.sin(t * 2.3) * 0.7;
+  const j2 = Math.cos(t * 0.7) * 1.1 + Math.sin(t * 1.7) * 0.5;
+  const cpuTemp = Math.round(41 + s * 36 + j1);
+  const gpuTemp = Math.round(37 + s * 32 + j2);
+  const cpuLoad = Math.max(2, Math.min(100, Math.round(7 + s * 88 + j1 * 2.5)));
+  const gpuLoad = Math.max(1, Math.min(100, Math.round(3 + s * 94 + j2 * 2.2)));
+  const ramUsed = (10.2 + s * 11.4 + Math.sin(t * 0.25) * 0.2).toFixed(1);
+  const gpuWatt = Math.round(34 + s * 250 + j2 * 5);
+  const cpuClk  = (4.42 + s * 0.85 + Math.sin(t * 1.3) * 0.04).toFixed(2);
+  const pumpRpm = Math.round(2260 + s * 540);
+  if (t - lastHistPush > 0.25) {
+    lastHistPush = t;
+    cpuHist.push(cpuTemp); if (cpuHist.length > HIST_LEN) cpuHist.shift();
+    gpuHist.push(gpuTemp); if (gpuHist.length > HIST_LEN) gpuHist.shift();
+  }
+  return { cpuTemp, gpuTemp, cpuLoad, gpuLoad, ramUsed, gpuWatt, cpuClk, pumpRpm };
+}
+
+// ==========================================================
+// BG 01: MATRIX HALFTONE (Matches ROG radiator dot-matrix!)
+// Hard-edged crisp architectural square matrix driven by fBm field
+// ==========================================================
+function drawMatrix(t, phase) {
+  ctx.fillStyle = '#030407';
+  ctx.fillRect(0, 0, W, H);
+
+  const cell = 20;
+  const cols = W / cell;
+  const rows = H / cell;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const nx = c * 0.14;
+      const ny = r * 0.14;
+      const v = fbm(nx + t * 0.16, ny - t * 0.11);
+      // Quantize slightly for crisp architectural bands
+      const band = Math.max(0, (v - 0.34) / 0.66);
+      if (band < 0.05) {
+        // Tiny structural anchor dot
+        ctx.fillStyle = 'rgba(255,255,255,0.05)';
+        ctx.fillRect(c * cell + 9, r * cell + 9, 2, 2);
+        continue;
+      }
+      const sz = Math.max(2, Math.floor(band * (cell - 4)));
+      const col = sampleWave(phase + (c / cols) * 0.16 + (r / rows) * 0.08);
+      const alpha = 0.14 + band * 0.44;
+      ctx.fillStyle = rgba(col, alpha);
+      const ox = c * cell + Math.floor((cell - sz) / 2);
+      const oy = r * cell + Math.floor((cell - sz) / 2);
+      ctx.fillRect(ox, oy, sz, sz);
+    }
+  }
+}
+
+// ==========================================================
+// BG 02: VECTOR NEEDLE FIELD (Braun / Architectural kinetic field)
+// 24x24 precision hairlines rotating cleanly in a 2D noise field
+// ==========================================================
+function drawVector(t, phase) {
+  ctx.fillStyle = '#030407';
+  ctx.fillRect(0, 0, W, H);
+
+  const step = 30;
+  ctx.lineWidth = 1.6;
+  for (let y = step / 2; y < H; y += step) {
+    for (let x = step / 2; x < W; x += step) {
+      const n = fbm(x * 0.0042 + t * 0.13, y * 0.0042 - t * 0.09);
+      const ang = n * Math.PI * 2.6;
+      const len = 6 + n * 14;
+      const dx = Math.cos(ang) * len * 0.5;
+      const dy = Math.sin(ang) * len * 0.5;
+      const col = sampleWave(phase + n * 0.25);
+      const alpha = 0.16 + Math.pow(n, 1.4) * 0.55;
+      ctx.strokeStyle = rgba(col, alpha);
+      ctx.beginPath();
+      ctx.moveTo(x - dx, y - dy);
+      ctx.lineTo(x + dx, y + dy);
+      ctx.stroke();
+    }
+  }
+}
+
+// ==========================================================
+// BG 03: LIDAR WIREFRAME (Sharp Joy-Division / CAD terrain)
+// Crisp perspective elevation slices on pure black, zero glow
+// ==========================================================
+function drawTopo(t, phase) {
+  ctx.fillStyle = '#020305';
+  ctx.fillRect(0, 0, W, H);
+
+  const rows = 26;
+  const cols = 48;
+  for (let r = 0; r < rows; r++) {
+    const depth = r / (rows - 1); // 0=far back, 1=front
+    const baseY = 140 + Math.pow(depth, 1.28) * 560;
+    const col = sampleWave(phase + depth * 0.22);
+
+    ctx.beginPath();
+    for (let c = 0; c <= cols; c++) {
+      const u = c / cols;
+      const x = -20 + u * (W + 40);
+      const elev = fbm(u * 3.8 + t * 0.12, r * 0.24 - t * 0.18);
+      // Slight mountain ridge envelope toward edges/center
+      const ridge = Math.pow(elev, 1.55) * (70 + depth * 85);
+      const y = baseY - ridge;
+      if (c === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    // Hidden-line occlusion fill so rear lines cleanly hide behind front ridges!
+    ctx.lineTo(W + 20, baseY + 120);
+    ctx.lineTo(-20, baseY + 120);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(2, 3, 5, 0.88)';
+    ctx.fill();
+
+    // Crisp hairline stroke on top of ridge
+    ctx.beginPath();
+    for (let c = 0; c <= cols; c++) {
+      const u = c / cols;
+      const x = -20 + u * (W + 40);
+      const elev = fbm(u * 3.8 + t * 0.12, r * 0.24 - t * 0.18);
+      const ridge = Math.pow(elev, 1.55) * (70 + depth * 85);
+      const y = baseY - ridge;
+      if (c === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = rgba(col, 0.14 + depth * 0.55);
+    ctx.lineWidth = 1.0 + depth * 0.9;
+    ctx.stroke();
+  }
+}
+
+// ==========================================================
+// BG 04: PURE INSTRUMENT (Stark architectural grid, zero fluff)
+// ==========================================================
+function drawMonolith(t, phase) {
+  ctx.fillStyle = '#020305';
+  ctx.fillRect(0, 0, W, H);
+
+  // Ultra-faint CAD grid
+  ctx.strokeStyle = 'rgba(255,255,255,0.038)';
+  ctx.lineWidth = 1;
+  for (let i = 40; i < W; i += 40) {
+    ctx.beginPath(); ctx.moveTo(i + 0.5, 0); ctx.lineTo(i + 0.5, H); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, i + 0.5); ctx.lineTo(W, i + 0.5); ctx.stroke();
+  }
+  // Single razor-sharp 4px top edge color bar locked to RGB phase
+  const c1 = sampleWave(phase);
+  const c2 = sampleWave(phase + 0.20);
+  const g = ctx.createLinearGradient(0, 0, W, 0);
+  g.addColorStop(0, rgb(c1));
+  g.addColorStop(1, rgb(c2));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, 5);
+}
+
+// ==========================================================
+// Sharp Industrial UI Primitives (0px radius everywhere!)
+// ==========================================================
+function drawSegmentedBar(x, y, w, h, pct, col, segs = 24) {
+  const gap = 3;
+  const sw = (w - gap * (segs - 1)) / segs;
+  const filled = Math.round(Math.max(0, Math.min(1, pct)) * segs);
+  for (let i = 0; i < segs; i++) {
+    ctx.fillStyle = i < filled ? rgb(col) : 'rgba(255,255,255,0.12)';
+    ctx.fillRect(x + i * (sw + gap), y, sw, h);
+  }
+}
+
+function drawSparkline(x, y, w, h, data, minV, maxV, col) {
+  // Subtle baseline grid
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+
+  ctx.beginPath();
+  for (let i = 0; i < data.length; i++) {
+    const px = x + (i / (data.length - 1)) * w;
+    const norm = Math.max(0, Math.min(1, (data[i] - minV) / (maxV - minV)));
+    const py = y + h - norm * h;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.strokeStyle = rgb(col);
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Sharp area under curve
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.fillStyle = rgba(col, 0.14);
+  ctx.fill();
+}
+
+function drawTag(x, y, text, col, inverted = false) {
+  ctx.font = '700 17px "Consolas", monospace';
+  const tw = ctx.measureText(text).width;
+  const padX = 10, h = 26;
+  if (inverted) {
+    ctx.fillStyle = rgb(col);
+    ctx.fillRect(x, y, tw + padX * 2, h);
+    ctx.fillStyle = '#04060a';
+  } else {
+    ctx.fillStyle = 'rgba(5,7,12,0.82)';
+    ctx.fillRect(x, y, tw + padX * 2, h);
+    ctx.strokeStyle = rgba(col, 0.75);
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x + 0.5, y + 0.5, tw + padX * 2, h);
+    ctx.fillStyle = rgb(col);
+  }
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + padX, y + h / 2 + 1);
+  ctx.textBaseline = 'alphabetic';
+}
+
+function drawCornerTicks(x, y, w, h, len, col) {
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 2;
+  const pts = [
+    [x, y + len, x, y, x + len, y],
+    [x + w - len, y, x + w, y, x + w, y + len],
+    [x, y + h - len, x, y + h, x + len, y + h],
+    [x + w - len, y + h, x + w, y + h, x + w, y + h - len]
+  ];
+  pts.forEach(p => {
+    ctx.beginPath();
+    ctx.moveTo(p[0], p[1]); ctx.lineTo(p[2], p[3]); ctx.lineTo(p[4], p[5]);
+    ctx.stroke();
+  });
+}
+
+// ==========================================================
+// Overlays (3 Sharp Zero-Radius Architectural Layouts)
+// ==========================================================
+function drawOverlay(t, c1, c2, tel) {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+
+  if (state.layout === 'swiss') {
+    // Architectural crisp frame inset 36px — translucent dark scrim ONLY behind typography bands
+    const M = 36;
+    const IW = W - M * 2;
+
+    // Top bar
+    ctx.fillStyle = 'rgba(3, 4, 8, 0.78)';
+    ctx.fillRect(M, M, IW, 48);
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(M + 0.5, M + 0.5, IW, 48);
+    ctx.fillStyle = rgb(c1);
+    ctx.fillRect(M, M, 6, 48);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 18px "Consolas", monospace';
+    ctx.fillText('SYS // TELEMETRY', M + 20, M + 30);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.fillText(`${hh}:${mm}:${ss}`, W - M - 18, M + 30);
+
+    // Main dual sharp blocks (CPU & GPU)
+    const boxY = 104, boxH = 276, gap = 16, boxW = (IW - gap) / 2;
+    const blocks = [
+      { x: M,          tag: 'CPU // 9800X3D', temp: tel.cpuTemp, load: tel.cpuLoad, sub: `${tel.cpuClk} GHZ`, hist: cpuHist, col: c1 },
+      { x: M + boxW + gap, tag: 'GPU // 5070 TI', temp: tel.gpuTemp, load: tel.gpuLoad, sub: `${tel.gpuWatt} W`,  hist: gpuHist, col: c2 }
+    ];
+    blocks.forEach(b => {
+      ctx.fillStyle = 'rgba(3, 4, 8, 0.76)';
+      ctx.fillRect(b.x, boxY, boxW, boxH);
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(b.x + 0.5, boxY + 0.5, boxW, boxH);
+      // Top accent line
+      ctx.fillStyle = rgb(b.col);
+      ctx.fillRect(b.x, boxY, boxW, 3);
+
+      drawTag(b.x + 18, boxY + 20, b.tag, b.col, true);
+
+      // Sharp giant tabular numeral
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '600 112px "Bahnschrift", "Segoe UI", sans-serif';
+      ctx.fillText(`${b.temp}`, b.x + 16, boxY + 158);
+      const nw = ctx.measureText(`${b.temp}`).width;
+      ctx.fillStyle = rgba(b.col, 0.9);
+      ctx.font = '600 36px "Bahnschrift", sans-serif';
+      ctx.fillText('°C', b.x + 18 + nw, boxY + 112);
+
+      // Load + secondary readout
+      ctx.fillStyle = 'rgba(255,255,255,0.62)';
+      ctx.font = '600 17px "Consolas", monospace';
+      ctx.fillText(`LOAD ${String(b.load).padStart(2,'0')}%`, b.x + 18, boxY + 190);
+      ctx.textAlign = 'right';
+      ctx.fillText(b.sub, b.x + boxW - 18, boxY + 190);
+
+      drawSegmentedBar(b.x + 18, boxY + 202, boxW - 36, 12, b.load / 100, b.col, 18);
+      drawSparkline(b.x + 18, boxY + 226, boxW - 36, 34, b.hist, 30, 88, b.col);
+    });
+
+    // Bottom clean strip (RAM + PUMP)
+    const botY = 400, botH = 112;
+    ctx.fillStyle = 'rgba(3, 4, 8, 0.78)';
+    ctx.fillRect(M, botY, IW, botH);
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    ctx.strokeRect(M + 0.5, botY + 0.5, IW, botH);
+
+    // Center vertical divider
+    ctx.beginPath();
+    ctx.moveTo(W / 2 + 0.5, botY); ctx.lineTo(W / 2 + 0.5, botY + botH);
+    ctx.stroke();
+
+    // Left: RAM
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,255,255,0.52)';
+    ctx.font = '600 15px "Consolas", monospace';
+    ctx.fillText('MEM // DDR5-6000', M + 20, botY + 30);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '600 38px "Bahnschrift", sans-serif';
+    ctx.fillText(`${tel.ramUsed} / 32 GB`, M + 20, botY + 72);
+    drawSegmentedBar(M + 20, botY + 86, IW / 2 - 40, 8, Number(tel.ramUsed) / 32, c1, 20);
+
+    // Right: PUMP
+    const rx = W / 2 + 20;
+    ctx.fillStyle = 'rgba(255,255,255,0.52)';
+    ctx.font = '600 15px "Consolas", monospace';
+    ctx.fillText('AIO // PUMP', rx, botY + 30);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '600 38px "Bahnschrift", sans-serif';
+    ctx.fillText(`${tel.pumpRpm} RPM`, rx, botY + 72);
+    drawSegmentedBar(rx, botY + 86, IW / 2 - 40, 8, (tel.pumpRpm - 1500) / 1800, c2, 20);
+
+    // Open showcase window at bottom (botY+botH+16 to H-M) so the procedural art breathes cleanly!
+    const winY = 532, winH = H - M - winY;
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+    ctx.strokeRect(M + 0.5, winY + 0.5, IW, winH);
+    drawCornerTicks(M, winY, IW, winH, 14, rgb(c1));
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.font = '600 13px "Consolas", monospace';
+    ctx.fillText(`SYNC PHASE // ${(c1.u * 100).toFixed(0).padStart(3,'0')}%`, M + 16, winY + winH - 14);
+    ctx.textAlign = 'right';
+    ctx.fillText('LIVE HID', W - M - 16, winY + winH - 14);
+  }
+  else if (state.layout === 'split') {
+    // Ultra-clean massive typography, maximum negative space so procedural art shines
+    const M = 44;
+    // Subtle dark left rail only
+    ctx.fillStyle = 'rgba(2, 3, 6, 0.72)';
+    ctx.fillRect(0, 0, 385, H);
+    ctx.fillStyle = rgb(c1);
+    ctx.fillRect(384, 0, 2, H);
+
+    // Top timestamp
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,255,255,0.50)';
+    ctx.font = '600 18px "Consolas", monospace';
+    ctx.fillText(`${hh}:${mm}`, M, 68);
+
+    // CPU massive
+    drawTag(M, 114, 'CPU', c1, true);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '600 162px "Bahnschrift", sans-serif';
+    ctx.fillText(`${tel.cpuTemp}`, M - 4, 286);
+    ctx.fillStyle = rgb(c1);
+    ctx.font = '600 44px "Bahnschrift", sans-serif';
+    ctx.fillText('°C', M + 195, 210);
+    ctx.fillStyle = 'rgba(255,255,255,0.62)';
+    ctx.font = '600 18px "Consolas", monospace';
+    ctx.fillText(`${tel.cpuLoad}% LOAD  //  ${tel.cpuClk}G`, M, 318);
+    drawSegmentedBar(M, 334, 296, 10, tel.cpuLoad / 100, c1, 20);
+
+    // Horizontal rule
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.fillRect(M, 376, 296, 1);
+
+    // GPU massive
+    drawTag(M, 404, 'GPU', c2, true);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '600 162px "Bahnschrift", sans-serif';
+    ctx.fillText(`${tel.gpuTemp}`, M - 4, 576);
+    ctx.fillStyle = rgb(c2);
+    ctx.font = '600 44px "Bahnschrift", sans-serif';
+    ctx.fillText('°C', M + 195, 500);
+    ctx.fillStyle = 'rgba(255,255,255,0.62)';
+    ctx.font = '600 18px "Consolas", monospace';
+    ctx.fillText(`${tel.gpuLoad}% LOAD  //  ${tel.gpuWatt}W`, M, 608);
+    drawSegmentedBar(M, 624, 296, 10, tel.gpuLoad / 100, c2, 20);
+
+    // Right side: pure unobstructed procedural art + tiny corner bracket readout
+    drawCornerTicks(412, 36, 272, 648, 16, 'rgba(255,255,255,0.28)');
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.font = '600 16px "Consolas", monospace';
+    ctx.fillText(`RAM ${tel.ramUsed}G`, 668, 666);
+  }
+  else {
+    // AVIONICS: Transparent minimal HUD over FULL 720x720 unobstructed procedural canvas
+    const M = 32;
+    drawCornerTicks(M, M, W - M * 2, H - M * 2, 24, rgba(c1, 0.85));
+
+    // Top-left & Top-right crisp dark-backed minimal labels
+    ctx.fillStyle = 'rgba(2, 3, 6, 0.82)';
+    ctx.fillRect(M + 14, M + 14, 210, 34);
+    ctx.fillRect(W - M - 144, M + 14, 130, 34);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = rgb(c1);
+    ctx.font = '700 17px "Consolas", monospace';
+    ctx.fillText('9800X3D // 5070Ti', M + 24, M + 37);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(`${hh}:${mm}:${ss}`, W - M - 24, M + 37);
+
+    // Bottom docked architectural data bar (leaves top 65% pure art!)
+    const dockY = 478, dockH = H - M - 14 - dockY;
+    ctx.fillStyle = 'rgba(2, 3, 6, 0.86)';
+    ctx.fillRect(M + 14, dockY, W - (M + 14) * 2, dockH);
+    ctx.fillStyle = rgb(c1);
+    ctx.fillRect(M + 14, dockY, W - (M + 14) * 2, 3);
+
+    const dx = M + 34;
+    const colW = (W - (M + 14) * 2 - 40) / 3;
+    const stats = [
+      { k: 'CPU TEMP', v: `${tel.cpuTemp}°C`, sub: `${tel.cpuLoad}%  ${tel.cpuClk}G`, pct: tel.cpuTemp / 95, col: c1 },
+      { k: 'GPU TEMP', v: `${tel.gpuTemp}°C`, sub: `${tel.gpuLoad}%  ${tel.gpuWatt}W`, pct: tel.gpuTemp / 88, col: c2 },
+      { k: 'MEMORY',   v: `${tel.ramUsed}G`,  sub: `PUMP ${tel.pumpRpm}`,              pct: Number(tel.ramUsed) / 32, col: c1 }
+    ];
+    stats.forEach((s, i) => {
+      const sx = dx + i * colW;
+      if (i > 0) {
+        ctx.fillStyle = 'rgba(255,255,255,0.12)';
+        ctx.fillRect(sx - 14, dockY + 20, 1, dockH - 40);
+      }
+      ctx.textAlign = 'left';
+      ctx.fillStyle = rgb(s.col);
+      ctx.font = '700 15px "Consolas", monospace';
+      ctx.fillText(s.k, sx, dockY + 38);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '600 58px "Bahnschrift", sans-serif';
+      ctx.fillText(s.v, sx, dockY + 102);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.62)';
+      ctx.font = '600 15px "Consolas", monospace';
+      ctx.fillText(s.sub, sx, dockY + 132);
+
+      drawSegmentedBar(sx, dockY + 148, colW - 28, 10, s.pct, s.col, 12);
+    });
+  }
+}
+
+let lastDraw = 0;
+const startMs = performance.now();
+
+function loop(nowMs) {
+  requestAnimationFrame(loop);
+  const minInterval = 1000 / state.targetFps;
+  if (nowMs - lastDraw < minInterval - 1) return;
+  lastDraw = nowMs;
+
+  const t = (nowMs - startMs) / 1000.0;
+  const phase = (t / 30.0) % 1.0;
+  const c1 = sampleWave(phase);
+  const c2 = sampleWave(phase + 0.18);
+
+  document.getElementById('rgbDot').style.left = `${(c1.u * 100).toFixed(1)}%`;
+
+  if (state.bg === 'matrix') drawMatrix(t, phase);
+  else if (state.bg === 'vector') drawVector(t, phase);
+  else if (state.bg === 'topo') drawTopo(t, phase);
+  else drawMonolith(t, phase);
+
+  drawOverlay(t, c1, c2, getTelemetry(t));
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
