@@ -702,7 +702,7 @@ namespace PcRgbSync
             public byte FrameId = 1;
         }
 
-        public static void RunWorker(Stopwatch sw, double cycleSeconds, double phaseOffset, Func<bool> isRunning, Action<string> log)
+        public static void RunWorker(Stopwatch sw, Func<double> getPhase, Func<bool> isRunning, Action<string> log)
         {
             // Build static #030407 + 2x2 anchor dots template ONCE (stride = 720 * 3 = 2160, divisible by 4!)
             byte[] baseTemplate = new byte[W * H * 3];
@@ -854,7 +854,7 @@ namespace PcRgbSync
                 {
                     long t0 = sw.ElapsedMilliseconds;
                     double tSec = t0 / 1000.0;
-                    double phase = ((tSec / cycleSeconds) + phaseOffset) % 1.0;
+                    double phase = getPhase();
 
                     if (t0 - lastSensorMs >= 1000)
                     {
