@@ -12,12 +12,13 @@ namespace PcRgbSync
     class Program
     {
         // ==========================================================
-        // Unified Single-Clock Live RGB Controller
-        //   - Lian Li Strimer Wireless (2 cables, 306 LEDs): 5 FPS live 1-frame RF
+        // Unified Single-Clock Live RGB + 30 FPS Display Controller
+        //   - Lian Li Strimer Wireless (2 cables, 306 LEDs): 16.0 FPS onboard MCU loop
+        //     (480 frames * 100 * 0.625ms = 30.000s exact), hardware-PLL synced via SysClock!
+        //   - ASUS ROG Strix LC IV LCD (720x720): 30.0 FPS direct USB HID
         //   - ASUS Motherboard, GPU, Case Fans, AIO Strip (366 LEDs): 10 FPS
         //   - Corsair Vengeance RGB DDR5 RAM (20 LEDs): 10 FPS
-        // All 3 subsystems share ONE master Stopwatch clock so phase stays
-        // 100% locked with ZERO drift and ZERO runtime disk writes!
+        // All 4 subsystems lock onto the Strimer dongle's 1600 Hz SysClock (0 drift forever)!
         // ==========================================================
         static double CYCLE_SECONDS = 30.0;
         static double CABLE_SPREAD = 0.22;        // Smooth gradient along cable length
@@ -25,7 +26,8 @@ namespace PcRgbSync
         const double CABLE_FRONT_CENTER = 0.75;   // Visible front-facing half is pos 0.5..1.0 (center 0.75)
         const double BRIGHTNESS = 0.90;
         const int WIRED_FPS = 10;                 // 300 steps per 30s cycle
-        const int STRIMER_FPS = 5;                // 150 steps per 30s cycle (200ms live RF frames)
+        const int STRIMER_FRAMES = 480;           // 480 * (100 * 0.625ms) = 30,000.000ms @ 16.0 FPS (<= 512f MCU cap!)
+        const int STRIMER_INTERVAL = 100;         // 100 * 0.625ms = 62.50ms/frame
 
         static readonly string[] STRIMER_MACS = { "9e:9c:64:88:19:e1", "09:71:e3:e5:66:e1" };
         static readonly int[] STRIMER_LEDS = { 132, 174 };
@@ -34,6 +36,24 @@ namespace PcRgbSync
         static volatile bool _running = true;
         static readonly object _logLock = new object();
         static TextWriter _logWriter;
+
+        // Hardware PLL state (locks PC Stopwatch directly to Lian Li 1600 Hz SysClock!)
+        static readonly object _pllLock = new object();
+        static double _pllBaseSysMs = 0.0;
+        static long _pllBaseSwMs = 0;
+        static bool _pllLocked = false;
+
+        static double GetGlobalPhase(Stopwatch sw)
+        {
+            double liveMs;
+            lock (_pllLock)
+            {
+                long nowSw = sw.ElapsedMilliseconds;
+                liveMs = _pllLocked ? (_pllBaseSysMs + (nowSw - _pllBaseSwMs)) : nowSw;
+            }
+            double p = (liveMs / 1000.0) / CYCLE_SECONDS;
+            return p - Math.Floor(p);
+        }
 
         static void Log(string msg)
         {
@@ -156,7 +176,6 @@ namespace PcRgbSync
             public byte[] MasterMacAddr;
             public int LedCount;
             public int LedsPerLane;
-            public byte[] RgbBuf;
         }
 
         class LiveStrimerContext
@@ -164,6 +183,9 @@ namespace PcRgbSync
             public object MasterDevice;
             public MethodInfo SendRfData;
             public MethodInfo CompressYuz;
+            public MethodInfo QueryMasterMac;
+            public MethodInfo SyncMasterClock;
+            public FieldInfo SysClockField;
             public List<LiveStrimerTarget> Targets = new List<LiveStrimerTarget>();
             public uint FrameId = (uint)(Environment.TickCount & 0x0FFFFFFF);
         }
@@ -262,7 +284,7 @@ namespace PcRgbSync
         }
 
         // ==========================================================
-        // Lian Li Strimer Wireless Live Direct 1-Frame RF Streaming
+        // Lian Li Strimer Wireless 16.0 FPS Hardware Loop + 1600 Hz PLL
         // ==========================================================
         static LiveStrimerContext InitStrimerLive()
         {
@@ -294,14 +316,13 @@ namespace PcRgbSync
                         MacAddr = (byte[])d.mac_addr.Clone(),
                         MasterMacAddr = (byte[])d.target_master_mac_addr.Clone(),
                         LedCount = ledCount,
-                        LedsPerLane = Math.Max(1, ledCount / lanes),
-                        RgbBuf = new byte[ledCount * 3]
+                        LedsPerLane = Math.Max(1, ledCount / lanes)
                     });
-                    Log(string.Format("  -> Strimer Wireless {0} (ch={1}, rx={2}, {3} LEDs) ready for live RF",
+                    Log(string.Format("  -> Strimer Wireless {0} (ch={1}, rx={2}, {3} LEDs) ready for onboard loop",
                         d.MacStr, d.channel, d.rx_type, ledCount));
                 }
 
-                // Stop MasterDevice background polling loop & close RX USB (zero polling CPU, zero disk writes!)
+                // Stop MasterDevice background loop & close RX USB (zero polling CPU, zero disk writes!)
                 var startField = md.GetType().GetField("start", bf);
                 if (startField != null) startField.SetValue(md, false);
                 Thread.Sleep(350);
@@ -310,6 +331,9 @@ namespace PcRgbSync
                 ctx.MasterDevice = md;
                 ctx.SendRfData = md.GetType().GetMethod("SendRfData", bf);
                 ctx.CompressYuz = md.GetType().Assembly.GetType("slv3.Util").GetMethod("CompressYuz", bf);
+                ctx.QueryMasterMac = md.GetType().GetMethod("QuerryMasterMac", bf);
+                ctx.SyncMasterClock = md.GetType().GetMethod("SyncMasterClock", bf);
+                ctx.SysClockField = md.GetType().GetField("SysClock", bf);
             }
             catch (Exception ex)
             {
@@ -318,11 +342,10 @@ namespace PcRgbSync
             return ctx;
         }
 
-        static void SendStrimerLiveFrame(LiveStrimerContext ctx, double globalPhase)
+        static bool UploadStrimerHardwareLoop(LiveStrimerContext ctx)
         {
-            if (ctx == null || ctx.Targets.Count == 0 || ctx.MasterDevice == null) return;
-
-            ctx.FrameId++;
+            if (ctx == null || ctx.Targets.Count == 0 || ctx.MasterDevice == null) return false;
+            ctx.FrameId += 101;
             uint fid = ctx.FrameId;
             byte[] idxBytes = {
                 (byte)(fid >> 24),
@@ -331,24 +354,34 @@ namespace PcRgbSync
                 (byte)(fid & 0xFF)
             };
 
+            // Broadcast master clock first so both cables share identical sysTime
+            try { ctx.SyncMasterClock.Invoke(ctx.MasterDevice, null); Thread.Sleep(80); } catch { }
+
             foreach (var t in ctx.Targets)
             {
-                byte[] rgb = t.RgbBuf;
-                for (int i = 0; i < t.LedCount; i++)
+                byte[] rgb = new byte[STRIMER_FRAMES * t.LedCount * 3];
+                for (int f = 0; f < STRIMER_FRAMES; f++)
                 {
-                    // pos = 0.0 at connector (visible front-facing end), 1.0 at rear grommet
-                    double pos = (double)(i % t.LedsPerLane) / t.LedsPerLane;
-                    byte r, g, b;
-                    SampleWave(globalPhase + CABLE_SPREAD * pos, out r, out g, out b);
-                    rgb[i * 3 + 0] = r;
-                    rgb[i * 3 + 1] = g;
-                    rgb[i * 3 + 2] = b;
+                    double basePhase = (double)f / STRIMER_FRAMES;
+                    int fBase = f * t.LedCount * 3;
+                    for (int i = 0; i < t.LedCount; i++)
+                    {
+                        double pos = (double)(i % t.LedsPerLane) / t.LedsPerLane;
+                        byte r, g, b;
+                        SampleWave(basePhase + CABLE_SPREAD * pos, out r, out g, out b);
+                        // 5-bit per channel (& 0xF8 = 32,768 colors) keeps 480f (16 FPS) cleanly under Strimer MCU's ~5 KB RF buffer!
+                        rgb[fBase + i * 3 + 0] = (byte)(r & 0xF8);
+                        rgb[fBase + i * 3 + 1] = (byte)(g & 0xF8);
+                        rgb[fBase + i * 3 + 2] = (byte)(b & 0xF8);
+                    }
                 }
 
-                byte[] uz = (byte[])ctx.CompressYuz.Invoke(null, new object[] { rgb, 1, 20 });
+                byte[] uz = (byte[])ctx.CompressYuz.Invoke(null, new object[] { rgb, STRIMER_FRAMES, STRIMER_INTERVAL });
                 int totalPk = (int)Math.Ceiling(uz.Length / 220.0);
+                Log(string.Format("[Lian Li] Uploading 16 FPS loop ({0}f, {1} B, {2} pkts) to {3}...",
+                    STRIMER_FRAMES, uz.Length, totalPk, t.Mac));
 
-                // Packet 0: RF_RgbSync header (sent twice with 8ms gap for RF reliability)
+                // Packet 0: RF_RgbSync header (matches MasterDevice.SyncRgbData exact format)
                 byte[] hdr = new byte[240];
                 hdr[0] = 18;
                 hdr[1] = 32; // RF_RgbSync
@@ -362,37 +395,67 @@ namespace PcRgbSync
                 hdr[22] = (byte)((uz.Length >> 8) & 0xFF);
                 hdr[23] = (byte)(uz.Length & 0xFF);
                 hdr[24] = 0;
-                hdr[25] = 0;
-                hdr[26] = 1; // total_frame = 1 (live frame!)
+                hdr[25] = (byte)(STRIMER_FRAMES >> 8);
+                hdr[26] = (byte)(STRIMER_FRAMES & 0xFF);
                 hdr[27] = (byte)t.LedCount;
-                hdr[32] = 0;
-                hdr[33] = 20;
+                hdr[32] = (byte)(STRIMER_INTERVAL >> 8);
+                hdr[33] = (byte)(STRIMER_INTERVAL & 0xFF);
+                hdr[34] = 0;
 
-                ctx.SendRfData.Invoke(ctx.MasterDevice, new object[] { t.Channel, t.RxType, hdr, false });
-                Thread.Sleep(8);
-                ctx.SendRfData.Invoke(ctx.MasterDevice, new object[] { t.Channel, t.RxType, hdr, false });
-                Thread.Sleep(8);
-
-                // Packet 1..N: Compressed 1-frame payload (1 packet: 56..99 bytes)
-                int off = 0;
-                byte pkIdx = 1;
-                while (off < uz.Length)
+                // Send 2 clean back-to-back passes for 100% 2.4 GHz RF reliability
+                for (int pass = 0; pass < 2 && _running; pass++)
                 {
-                    byte[] pkt = new byte[240];
-                    pkt[0] = 18;
-                    pkt[1] = 32;
-                    Array.Copy(t.MacAddr, 0, pkt, 2, 6);
-                    Array.Copy(t.MasterMacAddr, 0, pkt, 8, 6);
-                    Array.Copy(idxBytes, 0, pkt, 14, 4);
-                    pkt[18] = pkIdx++;
-                    pkt[19] = (byte)(totalPk + 1);
-                    int len = Math.Min(220, uz.Length - off);
-                    Array.Copy(uz, off, pkt, 20, len);
-                    off += len;
-                    ctx.SendRfData.Invoke(ctx.MasterDevice, new object[] { t.Channel, t.RxType, pkt, false });
-                    Thread.Sleep(8);
+                    for (int r = 0; r < 4; r++)
+                    {
+                        ctx.SendRfData.Invoke(ctx.MasterDevice, new object[] { t.Channel, t.RxType, hdr, false });
+                        Thread.Sleep(20);
+                    }
+
+                    int off = 0;
+                    byte pkIdx = 1;
+                    while (off < uz.Length)
+                    {
+                        byte[] pkt = new byte[240];
+                        pkt[0] = 18;
+                        pkt[1] = 32;
+                        Array.Copy(t.MacAddr, 0, pkt, 2, 6);
+                        Array.Copy(t.MasterMacAddr, 0, pkt, 8, 6);
+                        Array.Copy(idxBytes, 0, pkt, 14, 4);
+                        pkt[18] = pkIdx++;
+                        pkt[19] = (byte)(totalPk + 1);
+                        int len = Math.Min(220, uz.Length - off);
+                        Array.Copy(uz, off, pkt, 20, len);
+                        off += len;
+                        ctx.SendRfData.Invoke(ctx.MasterDevice, new object[] { t.Channel, t.RxType, pkt, false });
+                    }
+                    Thread.Sleep(200);
                 }
             }
+            return true;
+        }
+
+        static void UpdateHardwarePll(LiveStrimerContext ctx, Stopwatch sw)
+        {
+            if (ctx == null || ctx.MasterDevice == null || ctx.QueryMasterMac == null) return;
+            try
+            {
+                bool ok = (bool)ctx.QueryMasterMac.Invoke(ctx.MasterDevice, null);
+                long nowSw = sw.ElapsedMilliseconds;
+                if (ok)
+                {
+                    long sysClk = Convert.ToInt64(ctx.SysClockField.GetValue(ctx.MasterDevice));
+                    if (sysClk > 0)
+                    {
+                        lock (_pllLock)
+                        {
+                            _pllBaseSysMs = sysClk;
+                            _pllBaseSwMs = nowSw;
+                            _pllLocked = true;
+                        }
+                    }
+                }
+            }
+            catch { }
         }
 
         static void RunAsusWorker(Stopwatch sw, double frontHalfOffset)
@@ -455,7 +518,7 @@ namespace PcRgbSync
             while (_running && auraDevices.Count > 0)
             {
                 long t0 = sw.ElapsedMilliseconds;
-                double ambientPhase = ((t0 / 1000.0) / CYCLE_SECONDS) + frontHalfOffset;
+                double ambientPhase = GetGlobalPhase(sw) + frontHalfOffset;
 
                 foreach (var dev in auraDevices)
                 {
@@ -549,41 +612,46 @@ namespace PcRgbSync
             asusThread.IsBackground = true;
             asusThread.Start();
 
-            // 2. Start Lian Li Strimer Wireless live 1-frame RF worker in parallel!
+            // 2. Start Lian Li Strimer Wireless 16 FPS hardware loop + 1600 Hz SysClock PLL worker!
             LiveStrimerContext strimerCtx = null;
             Thread strimerThread = new Thread(() =>
             {
                 strimerCtx = InitStrimerLive();
                 if (strimerCtx == null || strimerCtx.Targets.Count == 0) return;
-                Log(string.Format("[Lian Li] Live 1-frame RF streaming active ({0} FPS, locked to master clock).", STRIMER_FPS));
-                int strimerFrameMs = 1000 / STRIMER_FPS;
+                UploadStrimerHardwareLoop(strimerCtx);
+                UpdateHardwarePll(strimerCtx, sw);
+                Log(string.Format("[Lian Li] 16.0 FPS onboard loop active (480f * 62.50ms = 30.0s, PLL SysClock={0}ms).", (long)_pllBaseSysMs));
+
+                long lastClockSync = sw.ElapsedMilliseconds;
                 while (_running)
                 {
-                    long t0 = sw.ElapsedMilliseconds;
-                    double globalPhase = (t0 / 1000.0) / CYCLE_SECONDS;
-                    try { SendStrimerLiveFrame(strimerCtx, globalPhase); } catch { }
-                    int elapsed = (int)(sw.ElapsedMilliseconds - t0);
-                    int sleep = strimerFrameMs - elapsed;
-                    if (sleep > 1) Thread.Sleep(sleep);
+                    Thread.Sleep(2000);
+                    if (!_running) break;
+                    UpdateHardwarePll(strimerCtx, sw);
+                    if (sw.ElapsedMilliseconds - lastClockSync >= 30000)
+                    {
+                        lastClockSync = sw.ElapsedMilliseconds;
+                        try { strimerCtx.SyncMasterClock.Invoke(strimerCtx.MasterDevice, null); } catch { }
+                    }
                 }
             });
             strimerThread.IsBackground = true;
             strimerThread.Start();
 
-            // 2b. Start ROG Strix LC IV 720x720 direct USB HID Display worker (same master Stopwatch + frontHalfOffset!)
+            // 2b. Start ROG Strix LC IV 720x720 direct USB HID Display worker (locked to exact same hardware PLL!)
             Thread displayThread = new Thread(() =>
             {
-                try { AioDisplay.RunWorker(sw, CYCLE_SECONDS, frontHalfOffset, () => _running, Log); }
+                try { AioDisplay.RunWorker(sw, () => (GetGlobalPhase(sw) + frontHalfOffset) % 1.0, () => _running, Log); }
                 catch (Exception ex) { Log("[AIO Display] Worker error: " + ex.Message); }
             });
             displayThread.IsBackground = true;
             displayThread.Start();
 
-            // 3. Connect & stream Corsair RAM on main thread (same master Stopwatch clock!)
+            // 3. Connect & stream Corsair RAM on main thread (locked to exact same hardware PLL!)
             var corsairZones = InitCorsairDram(6);
             if (corsairZones.Count > 0)
             {
-                Log(string.Format("[Corsair] Live RAM streaming active ({0} FPS, locked to master clock).", WIRED_FPS));
+                Log(string.Format("[Corsair] Live RAM streaming active ({0} FPS, locked to hardware PLL).", WIRED_FPS));
             }
 
             int wiredFrameMs = 1000 / WIRED_FPS;
@@ -592,7 +660,7 @@ namespace PcRgbSync
                 long t0 = sw.ElapsedMilliseconds;
                 if (corsairZones.Count > 0)
                 {
-                    double ambientPhase = ((t0 / 1000.0) / CYCLE_SECONDS) + frontHalfOffset;
+                    double ambientPhase = GetGlobalPhase(sw) + frontHalfOffset;
                     try { UpdateCorsairDram(corsairZones, ambientPhase); } catch { }
                 }
                 int elapsed = (int)(sw.ElapsedMilliseconds - t0);

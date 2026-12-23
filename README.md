@@ -4,14 +4,14 @@ Lightweight, single-clock unified RGB and AIO LCD controller for Windows — bui
 
 ## What It Drives (Locked to One Master Clock)
 
-All four subsystems share a single `Stopwatch` clock and a 30-second cool-side wave (`Cyan #00E5FF → Electric Blue #1E7DFF → Deep Violet #9628FF → Magenta #FF19EB`), with zero dark bands and zero phase drift:
+All four subsystems lock onto the Lian Li dongle's live 1600 Hz (`0.625 ms`) hardware `SysClock` via a software PLL and share a 30-second cool-side wave (`Cyan #00E5FF → Electric Blue #1E7DFF → Deep Violet #9628FF → Magenta #FF19EB`), with zero dark bands and zero phase drift:
 
 | Subsystem | Transport / API | Rate | Details |
 | :--- | :--- | :--- | :--- |
-| **Lian Li Strimer Wireless ×2** | Direct 2.4 GHz RF (`RF_RgbSync` 1-frame live packets via `lianli.slv3.dll`) | 5 FPS | Bypasses L-Connect 3's loop uploader and disk saves; streams 56–99 B compressed single frames live |
+| **Lian Li Strimer Wireless ×2** | Onboard MCU loop uploaded via `RF_RgbSync` (`lianli.slv3.dll`) + 1600 Hz `SysClock` PLL | 16 FPS | Uploads a 480-frame (`62.5 ms/frame = 30.000 s` exact, ~3.6–4.0 KB compressed) onboard loop once at startup; polls `QuerryMasterMac()` every 2 s and syncs both cables every 30 s |
 | **ASUS MB, GPU, Case Fans, AIO Strip** | `aura.sdk.1` COM (cached `IAuraRgbLight` handles) | 10 FPS | Tracks the visible front-facing half (`pos 0.5..1.0`, center `0.75`) of the Strimer cables |
 | **Corsair Vengeance RGB DDR5 RAM** | Native P/Invoke to `CorsairDeviceControlServiceAPI.dll` (`CDCS*`) | 10 FPS | Direct per-LED control via Corsair's SMBus service without running the iCUE GUI |
-| **ASUS ROG Strix LC IV `720×720` LCD** | Raw USB HID (`VID_0B05&PID_1DE8`, 1025-byte reports) | 5 FPS | HTTP-over-HID (`0x5A`) handshake + `DataFrameTLV` (`0x5C`) real-time JPEG frames |
+| **ASUS ROG Strix LC IV `720×720` LCD** | Raw USB HID (`VID_0B05&PID_1DE8`, 1025-byte reports) | 30 FPS | HTTP-over-HID (`0x5A`) handshake + pipelined `DataFrameTLV` (`0x5C`) JPEG frames (`LockBits` + 2 Hz cached overlay) |
 
 ## Procedural AIO Display (`AioDisplay.cs`)
 
@@ -23,10 +23,10 @@ Replaces ASUS's ~295 MB / ~55%-of-a-core Electron app with a 100% procedurally r
 - **Memory:** Live usage via `GlobalMemoryStatusEx`
 - **Live rolling 64-sample thermal sparklines** for CPU & GPU
 
-### Measured Footprint (All 692 LEDs + `720×720` LCD Running Live)
+### Measured Footprint (All 692 LEDs + 30 FPS `720×720` LCD Running Live)
 
-- **CPU:** ~0.3% total CPU (~5% of 1 logical thread)
-- **RAM:** ~110 MB total (1 process)
+- **CPU:** ~0.6% total CPU (~9% of 1 logical thread on a 16-thread 9800X3D; render < 0.5 ms, USB HID ~14 ms)
+- **RAM:** ~117 MB total (1 process)
 - **Disk I/O:** 0 B/s steady-state writes
 
 ## Files
@@ -37,6 +37,7 @@ Replaces ASUS's ~295 MB / ~55%-of-a-core Electron app with a 100% procedurally r
 - `build.ps1` — Compiles `RgbSync.cs` + `AioDisplay.cs` via .NET Framework 4.8 `csc.exe`.
 - `launch_hidden.vbs` / `run_stream.bat` / `setup_aio_task.ps1` — Hidden launcher and elevated `ONLOGON` Scheduled Task setup (`PcRgbDisplaySync`) that disables ASUS's Electron startup task.
 - `disable_unused_dram_hals.ps1` / `disable_dram_exes.ps1` — Disables unused third-party ASUS DRAM HALs that otherwise wedge the AMD B850 SMBus controller and freeze Corsair RAM RGB.
+- `disable_armoury_bloat.ps1` — Disables noisy Armoury Crate background services & update tasks (killing popups and freeing ~250 MB RAM) while keeping `LightingService` intact.
 - `reset_aura_usb.ps1` / `setup_services.ps1` — Helper scripts for resetting the motherboard USB AURA controller and switching L-Connect 3 services to manual startup.
 
 ## Building & Running

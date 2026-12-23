@@ -6,15 +6,18 @@ Disable-ScheduledTask -TaskName 'StartRogstrixlcAndSlcivSeries' -ErrorAction Sil
 
 # 1. Gracefully stop old RgbSync (releases ASUS Aura COM cleanly!)
 & 'C:\Users\USER\.gemini\antigravity\scratch\pc-rgb-sync\RgbSync.exe' --stop 2>$null
-Start-Sleep -Seconds 2
+for ($i = 0; $i -lt 10; $i++) {
+    if (-not (Get-Process -Name 'RgbSync' -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 500
+}
 Stop-ScheduledTask -TaskName 'PcRgbDisplaySync' -ErrorAction SilentlyContinue
 Stop-Process -Name 'RgbSync' -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 800
 
 # 2. Swap in new build (delete old first so Move-Item never fails with "file exists")
 if (Test-Path 'C:\Users\USER\.gemini\antigravity\scratch\pc-rgb-sync\RgbSync_new.exe') {
-    Remove-Item 'C:\Users\USER\.gemini\antigravity\scratch\pc-rgb-sync\RgbSync.exe' -Force -ErrorAction SilentlyContinue
-    Move-Item 'C:\Users\USER\.gemini\antigravity\scratch\pc-rgb-sync\RgbSync_new.exe' 'C:\Users\USER\.gemini\antigravity\scratch\pc-rgb-sync\RgbSync.exe' -Force
+    Remove-Item 'C:\Users\USER\.gemini\antigravity\scratch\pc-rgb-sync\RgbSync.exe' -Force -ErrorAction Stop
+    Move-Item 'C:\Users\USER\.gemini\antigravity\scratch\pc-rgb-sync\RgbSync_new.exe' 'C:\Users\USER\.gemini\antigravity\scratch\pc-rgb-sync\RgbSync.exe' -Force -ErrorAction Stop
     "$(Get-Date -Format HH:mm:ss) Swapped RgbSync.exe cleanly!" | Out-File $log -Append -Encoding utf8
 }
 
