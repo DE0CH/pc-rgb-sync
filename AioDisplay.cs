@@ -730,12 +730,12 @@ namespace PcRgbSync
 
             byte[] overlayPArgb = new byte[W * H * 4];
 
-            // Pipelined double-buffer for async USB HID transmission
+            // Race-free 3-slot handoff for async USB HID transmission (render thread never touches inFlightSlot!)
             var slotLock = new object();
             var slotReady = new AutoResetEvent(false);
-            var slotA = new HidFrameSlot();
-            var slotB = new HidFrameSlot();
+            var slots = new[] { new HidFrameSlot(), new HidFrameSlot(), new HidFrameSlot() };
             HidFrameSlot pendingSlot = null;
+            HidFrameSlot inFlightSlot = null;
             long hidTotalMs = 0;
             int hidFramesSent = 0;
 
@@ -744,52 +744,75 @@ namespace PcRgbSync
                 IntPtr hHid = new IntPtr(-1);
                 byte[] report = new byte[1025];
                 var hidSw = new Stopwatch();
+                long lastSentMs = -10000;
+                int seqNum = 0;
                 using (var wEv = new ManualResetEvent(false))
                 using (var rEv = new ManualResetEvent(false))
                 {
                     while (isRunning())
                     {
-                        if (hHid == new IntPtr(-1))
-                        {
-                            string path = FindAioHidPath();
-                            if (path == null) { Thread.Sleep(2500); continue; }
-                            hHid = CreateFile(path, 0xC0000000u, 3, IntPtr.Zero, 3, 0x40000000u, IntPtr.Zero);
-                            if (hHid == new IntPtr(-1)) { Thread.Sleep(2500); continue; }
-
-                            bool c1Ok = SendHttpCmd(hHid, wEv, rEv, "conn", 0, null);
-                            bool c2Ok = SendHttpCmd(hHid, wEv, rEv, "power", 1, "{\"event\":\"resume\"}");
-                            bool c3Ok = SendHttpCmd(hHid, wEv, rEv, "realtimeDisplay", 2, "{\"enable\":true}");
-                            if (!c3Ok)
-                            {
-                                CloseHandle(hHid);
-                                hHid = new IntPtr(-1);
-                                Thread.Sleep(2000);
-                                continue;
-                            }
-                            log(string.Format("[AIO Display] Direct USB HID unlocked (720x720, {0} FPS pipelined, conn={1}, rt={2}).", DISPLAY_FPS, c1Ok, c3Ok));
-                        }
-
+                        // Wait until a rendered JPEG frame is actually ready BEFORE unlocking realtimeDisplay
+                        // (prevents hitting the AIO's 5s watchdog timeout during SensorReader/PawnIO init!)
                         if (!slotReady.WaitOne(200)) continue;
                         HidFrameSlot toSend = null;
                         lock (slotLock)
                         {
                             toSend = pendingSlot;
                             pendingSlot = null;
+                            inFlightSlot = toSend;
                         }
-                        if (toSend == null || toSend.Length <= 0) continue;
-
-                        hidSw.Restart();
-                        bool ok = SendJpegFrame(hHid, report, wEv, toSend.Data, toSend.Length, toSend.FrameId);
-                        hidSw.Stop();
-                        if (!ok)
+                        if (toSend == null || toSend.Length <= 0)
                         {
-                            CloseHandle(hHid);
-                            hHid = new IntPtr(-1);
-                            Thread.Sleep(1500);
+                            lock (slotLock) { inFlightSlot = null; }
                             continue;
                         }
-                        Interlocked.Add(ref hidTotalMs, hidSw.ElapsedMilliseconds);
-                        Interlocked.Increment(ref hidFramesSent);
+
+                        try
+                        {
+                            long nowMs = sw.ElapsedMilliseconds;
+                            bool needRehandshake = (hHid != new IntPtr(-1)) && (nowMs - lastSentMs > 3000);
+                            if (hHid == new IntPtr(-1) || needRehandshake)
+                            {
+                                if (hHid == new IntPtr(-1))
+                                {
+                                    string path = FindAioHidPath();
+                                    if (path == null) { Thread.Sleep(2500); continue; }
+                                    hHid = CreateFile(path, 0xC0000000u, 3, IntPtr.Zero, 3, 0x40000000u, IntPtr.Zero);
+                                    if (hHid == new IntPtr(-1)) { Thread.Sleep(2500); continue; }
+                                }
+
+                                bool c1Ok = SendHttpCmd(hHid, wEv, rEv, "conn", seqNum++, null);
+                                bool c2Ok = SendHttpCmd(hHid, wEv, rEv, "power", seqNum++, "{\"event\":\"resume\"}");
+                                bool c3Ok = SendHttpCmd(hHid, wEv, rEv, "realtimeDisplay", seqNum++, "{\"enable\":true}");
+                                if (!c3Ok)
+                                {
+                                    CloseHandle(hHid);
+                                    hHid = new IntPtr(-1);
+                                    Thread.Sleep(2000);
+                                    continue;
+                                }
+                                log(string.Format("[AIO Display] Direct USB HID unlocked (720x720, {0} FPS pipelined, conn={1}, rt={2}{3}).",
+                                    DISPLAY_FPS, c1Ok, c3Ok, needRehandshake ? ", wake-resync" : ""));
+                            }
+
+                            hidSw.Restart();
+                            bool ok = SendJpegFrame(hHid, report, wEv, toSend.Data, toSend.Length, toSend.FrameId);
+                            hidSw.Stop();
+                            if (!ok)
+                            {
+                                CloseHandle(hHid);
+                                hHid = new IntPtr(-1);
+                                Thread.Sleep(1500);
+                                continue;
+                            }
+                            lastSentMs = sw.ElapsedMilliseconds;
+                            Interlocked.Add(ref hidTotalMs, hidSw.ElapsedMilliseconds);
+                            Interlocked.Increment(ref hidFramesSent);
+                        }
+                        finally
+                        {
+                            lock (slotLock) { inFlightSlot = null; }
+                        }
                     }
                     if (hHid != new IntPtr(-1)) CloseHandle(hHid);
                 }
@@ -836,7 +859,6 @@ namespace PcRgbSync
                 long lastOverlayMs = -10000;
 
                 byte frameId = 1;
-                bool useA = true;
                 var linePts = new PointF[HIST_LEN];
                 var polyPts = new PointF[HIST_LEN + 2];
 
@@ -959,18 +981,31 @@ namespace PcRgbSync
                     int jpgLen = (int)ms.Length;
                     long jMs = profSw.ElapsedMilliseconds;
 
-                    // 3. Hand off to pipelined USB HID sender thread (never blocks render!)
-                    HidFrameSlot slot = useA ? slotA : slotB;
-                    useA = !useA;
-                    if (slot.Data.Length < jpgLen) slot.Data = new byte[jpgLen + 4096];
-                    Buffer.BlockCopy(ms.GetBuffer(), 0, slot.Data, 0, jpgLen);
-                    slot.Length = jpgLen;
-                    frameId++;
-                    if (frameId == 0) frameId = 1;
-                    slot.FrameId = frameId;
+                    // 3. Hand off to pipelined USB HID sender thread (pick a slot not in flight and not pending!)
+                    HidFrameSlot slot = null;
+                    lock (slotLock)
+                    {
+                        for (int si = 0; si < slots.Length; si++)
+                        {
+                            if (!ReferenceEquals(slots[si], inFlightSlot) && !ReferenceEquals(slots[si], pendingSlot))
+                            {
+                                slot = slots[si];
+                                break;
+                            }
+                        }
+                    }
+                    if (slot != null)
+                    {
+                        if (slot.Data.Length < jpgLen) slot.Data = new byte[jpgLen + 4096];
+                        Buffer.BlockCopy(ms.GetBuffer(), 0, slot.Data, 0, jpgLen);
+                        slot.Length = jpgLen;
+                        frameId++;
+                        if (frameId == 0) frameId = 1;
+                        slot.FrameId = frameId;
 
-                    lock (slotLock) { pendingSlot = slot; }
-                    slotReady.Set();
+                        lock (slotLock) { pendingSlot = slot; }
+                        slotReady.Set();
+                    }
 
                     if (!benchLogged)
                     {
