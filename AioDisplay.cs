@@ -702,7 +702,7 @@ namespace PcRgbSync
             public byte FrameId = 1;
         }
 
-        public static void RunWorker(Stopwatch sw, Func<double> getPhase, Func<bool> isRunning, Action<string> log)
+        public static void RunWorker(Stopwatch sw, Func<double> getPhase, Func<bool> isRunning, Func<bool> isShuttingDown, Action<string> log)
         {
             // Build static #030407 + 2x2 anchor dots template ONCE (stride = 720 * 3 = 2160, divisible by 4!)
             byte[] baseTemplate = new byte[W * H * 3];
@@ -782,6 +782,7 @@ namespace PcRgbSync
                                 }
 
                                 bool c1Ok = SendHttpCmd(hHid, wEv, rEv, "conn", seqNum++, null);
+                                SendHttpCmd(hHid, wEv, rEv, "displayInSleep", seqNum++, "{\"enable\":false}");
                                 bool c2Ok = SendHttpCmd(hHid, wEv, rEv, "power", seqNum++, "{\"event\":\"resume\"}");
                                 bool c3Ok = SendHttpCmd(hHid, wEv, rEv, "realtimeDisplay", seqNum++, "{\"enable\":true}");
                                 if (!c3Ok)
@@ -814,7 +815,20 @@ namespace PcRgbSync
                             lock (slotLock) { inFlightSlot = null; }
                         }
                     }
-                    if (hHid != new IntPtr(-1)) CloseHandle(hHid);
+                    if (hHid != new IntPtr(-1))
+                    {
+                        if (isShuttingDown != null && isShuttingDown())
+                        {
+                            try
+                            {
+                                SendHttpCmd(hHid, wEv, rEv, "realtimeDisplay", seqNum++, "{\"enable\":false}");
+                                SendHttpCmd(hHid, wEv, rEv, "power", seqNum++, "{\"event\":\"suspend\"}");
+                                log("[AIO Display] Suspended screen for shutdown/sleep.");
+                            }
+                            catch { }
+                        }
+                        CloseHandle(hHid);
+                    }
                 }
             });
             hidThread.IsBackground = true;

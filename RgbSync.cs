@@ -34,8 +34,14 @@ namespace PcRgbSync
         static readonly int[] STRIMER_LANES = { 6, 6 };
 
         static volatile bool _running = true;
+        static volatile bool _shuttingDown = false;
         static readonly object _logLock = new object();
         static TextWriter _logWriter;
+
+        delegate bool ConsoleCtrlHandlerDelegate(int ctrlType);
+        [DllImport("kernel32.dll")]
+        static extern bool SetConsoleCtrlHandler(ConsoleCtrlHandlerDelegate handler, bool add);
+        static ConsoleCtrlHandlerDelegate _ctrlHandler;
 
         // Hardware PLL state (locks PC Stopwatch directly to Lian Li 1600 Hz SysClock!)
         static readonly object _pllLock = new object();
@@ -462,8 +468,9 @@ namespace PcRgbSync
         {
             dynamic sdk = null;
             var auraDevices = new List<CachedAuraDevice>();
-            // Brief stagger so LightingService & Corsair CDCS finish startup cleanly on boot
-            Thread.Sleep(2500);
+            // On fresh cold boot (<90s uptime), give LightingService + AacAmbientLighting 10s to finish ARGB controller init
+            int auraDelayMs = (Environment.TickCount >= 0 && Environment.TickCount < 90000) ? 10000 : 2500;
+            for (int slept = 0; slept < auraDelayMs && _running; slept += 250) Thread.Sleep(250);
             for (int attempt = 1; attempt <= 5 && _running && auraDevices.Count == 0; attempt++)
             {
                 try
@@ -561,6 +568,23 @@ namespace PcRgbSync
         static void RunMain(string[] args)
         {
             Console.CancelKeyPress += (s, e) => { e.Cancel = true; _running = false; };
+            _ctrlHandler = ctrlType =>
+            {
+                if (ctrlType == 2 || ctrlType == 5 || ctrlType == 6) _shuttingDown = true; // CLOSE / LOGOFF / SHUTDOWN
+                _running = false;
+                Thread.Sleep(1200);
+                return false;
+            };
+            try { SetConsoleCtrlHandler(_ctrlHandler, true); } catch { }
+            try
+            {
+                Microsoft.Win32.SystemEvents.SessionEnding += (s, e) => { _shuttingDown = true; _running = false; };
+                Microsoft.Win32.SystemEvents.PowerModeChanged += (s, e) =>
+                {
+                    if (e.Mode == Microsoft.Win32.PowerModes.Suspend) { _shuttingDown = true; _running = false; }
+                };
+            }
+            catch { }
 
             const string STOP_EVENT_NAME = "Local\\PcRgbSyncStop";
             if (args.Contains("--stop"))
@@ -641,7 +665,7 @@ namespace PcRgbSync
             // 2b. Start ROG Strix LC IV 720x720 direct USB HID Display worker (locked to exact same hardware PLL!)
             Thread displayThread = new Thread(() =>
             {
-                try { AioDisplay.RunWorker(sw, () => (GetGlobalPhase(sw) + frontHalfOffset) % 1.0, () => _running, Log); }
+                try { AioDisplay.RunWorker(sw, () => (GetGlobalPhase(sw) + frontHalfOffset) % 1.0, () => _running, () => _shuttingDown, Log); }
                 catch (Exception ex) { Log("[AIO Display] Worker error: " + ex.Message); }
             });
             displayThread.IsBackground = true;

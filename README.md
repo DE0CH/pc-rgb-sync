@@ -59,3 +59,18 @@ Replaces ASUS's ~295 MB / ~55%-of-a-core Electron app with a 100% procedurally r
    ```powershell
    .\RgbSync.exe --stop
    ```
+
+## Engineering & Troubleshooting Lessons
+
+### Standby / Shutdown Lights Off (Without Cutting USB Power)
+- **ROG Strix LC IV LCD (`VID_0B05&PID_1DE8`):** Send `POST displayInSleep {"enable":false}` once (persists `"displayInSleep": 0` in AIO flash) and hook Windows shutdown/suspend (`SetConsoleCtrlHandler` + `SystemEvents.SessionEnding` / `PowerModeChanged`) to send `realtimeDisplay {"enable":false}` and `power {"event":"suspend"}` before exit.
+- **ASUS Motherboard RGB (`LightingService`):** Hand-editing `<scene key="Non-S0">` in `LastProfile.xml` gets overwritten on cold boot because `LightingService` reads `BIOS_NS0_isEnabled`. Apply `Non-S0 = mode 0` through `IServiceMediator.SetProfile("Mainboard", <funcid=4>)` or set **BIOS → Advanced → Onboard Devices Configuration → LED Lighting → Sleep/Hibernate/Soft Off → Aura Off / Stealth Mode**.
+
+### Hardware-First Bisecting
+- **Always bisect hardware vs. OS before diving into driver/HID logs:** Check whether lights turn on during **BIOS POST** (before Windows loads) and verify physical case controls first. On cases with an integrated ARGB hub, holding the front-panel LED button toggles between **Off / Preset / Motherboard Sync** — if the motherboard USB controller (`VID_0B05&PID_1CD2`, `asMediaHal`) logs valid `41 05 00 00` HID writes while all external ARGB headers stay dark, check the hub/button state first.
+- **Windows Fast Startup (`HiberbootEnabled=1`)** hibernates `LightingService` across shutdowns and PSU power cycles (`PBT_APMSUSPEND` → `RestoreLed`), keeping the same PID alive until an explicit `Restart-Service LightingService` or Windows **Restart**.
+
+### Hardware Protocol Limits & Gotchas
+- **Lian Li Strimer Wireless (`VID_0416&PID_8040/8041`):** The onboard MCU rejects loops above ~512 frames or ~5 KB compressed (`480` frames @ `16.0 FPS` with 5-bit `& 0xF8` channel quantization compresses to `3.6–4.0 KB` and plays smoothly). Send RF data packets `1..N` back-to-back with `0 ms` sleep, and never set `bind_to_master = false` in memory while `MasterDevice.Run()` is running (it transmits an RF unbind command).
+- **ROG Strix LC IV `720×720` LCD:** Enforces a strict `5.0 s` watchdog (`"timeout": 5`) after `realtimeDisplay {"enable":true}`. Defer the HID handshake until frame #1 is already rendered in memory (after `PerformanceCounter`/PawnIO init), use a 3-slot handoff (`inFlightSlot`) to prevent buffer tearing, and auto-resync after any >3 s sleep/wake gap.
+- **Corsair DDR5 RAM on AMD B850:** Disable unused third-party ASUS DRAM HALs (`disable_unused_dram_hals.ps1`) so they don't contend on the AMD SMBus controller and freeze `CorsairDeviceControlService`.
