@@ -15,13 +15,14 @@ All four subsystems lock onto the Lian Li dongle's live 1600 Hz (`0.625 ms`) har
 
 ## Procedural AIO Display (`AioDisplay.cs`)
 
-Replaces ASUS's ~295 MB / ~55%-of-a-core Electron app with a 100% procedurally rendered `720×720` sharp-edged (`0px` radius) **Matrix Halftone + Swiss Grid** telemetry dashboard synced to the exact same RGB wave:
+Replaces ASUS's ~295 MB / ~55%-of-a-core Electron app with a 100% procedurally rendered `720×720` sharp-edged (`0px` radius) **3D Perlin Halftone + Swiss Grid** telemetry dashboard synced to the exact same 30 s RGB wave:
 
-- **GPU (RTX 5070 Ti):** Temp, load, and power draw via native NVIDIA `nvml.dll`
+- **Background:** 2-octave domain-warped 3D gradient Perlin noise driving a `36×36` halftone square grid with an 18% wave-phase hue falloff from blob core to rim (`< 0.6 ms/frame` via `LockBits`, zero per-frame allocations)
+- **Typography & Unified 12° ROG Slant:** Custom pure-90° Razor Square vector numeral engine (`0–9`, `°C`, zero curves) sharing one unified `12°` angle with geometric `//` slashes, slanted tag edges, and slanted segmented bars
+- **GPU (RTX 5070 Ti):** Temp, load, power draw, and live fan RPM (`0DB` idle stop) via native NVIDIA `nvml.dll`
 - **CPU (Ryzen 7 9800X3D):** Tctl/Tdie temp via signed `PawnIO` (`AMDFamily17.bin` SMN `0x00059800`) + load & clock via Windows performance counters
-- **AIO Pump RPM:** Nuvoton NCT6701D Super-IO Bank 4 via signed `PawnIO` (`LpcIO.bin`)
-- **Memory:** Live usage via `GlobalMemoryStatusEx`
-- **Live rolling 64-sample thermal sparklines** for CPU & GPU
+- **System Fans & Silent Pump Watchdog:** Nuvoton `NCT6701D` (`0xD806`) Super-IO Bank 4 via signed `PawnIO` (`LpcIO.bin`); displays real PWM fan RPM while silently monitoring the AIO pump in the background (surfaces a `PUMP // FAULT CHECK` alert only if a previously active pump stalls)
+- **System Uptime & Thermal History:** Quiet `DUR HH:MM:SS` uptime counter in the header + rolling 64-sample thermal sparklines for CPU & GPU
 
 ### Measured Footprint (All 692 LEDs + 30 FPS `720×720` LCD Running Live)
 
@@ -74,3 +75,4 @@ Replaces ASUS's ~295 MB / ~55%-of-a-core Electron app with a 100% procedurally r
 - **Lian Li Strimer Wireless (`VID_0416&PID_8040/8041`):** The onboard MCU rejects loops above ~512 frames or ~5 KB compressed (`480` frames @ `16.0 FPS` with 5-bit `& 0xF8` channel quantization compresses to `3.6–4.0 KB` and plays smoothly). Send RF data packets `1..N` back-to-back with `0 ms` sleep, and never set `bind_to_master = false` in memory while `MasterDevice.Run()` is running (it transmits an RF unbind command).
 - **ROG Strix LC IV `720×720` LCD:** Enforces a strict `5.0 s` watchdog (`"timeout": 5`) after `realtimeDisplay {"enable":true}`. Defer the HID handshake until frame #1 is already rendered in memory (after `PerformanceCounter`/PawnIO init), use a 3-slot handoff (`inFlightSlot`) to prevent buffer tearing, and auto-resync after any >3 s sleep/wake gap.
 - **Corsair DDR5 RAM on AMD B850:** Disable unused third-party ASUS DRAM HALs (`disable_unused_dram_hals.ps1`) so they don't contend on the AMD SMBus controller and freeze `CorsairDeviceControlService`.
+- **Nuvoton `NCT6701D` (`0xD806`) via PawnIO `LpcIO.bin`:** Direct `ioctl_pio_inb/outb` to `0x295/0x296` returns `0` until you unlock the Super-IO chip (`ioctl_select_slot(0)` → write `0x87, 0x87` to `0x2E` → `ioctl_find_bars()` → read LDN `0x0B` HWM BAR at `0x60` → exit with `0xAA`). On `NCT6798D/NCT6701D`, the 7 Bank-4 16-bit fan RPM registers are `0x4C0, 0x4C2, 0x4C4, 0x4C6, 0x4C8, 0x4CA, 0x4CE` (`0x4CC` is skipped).
